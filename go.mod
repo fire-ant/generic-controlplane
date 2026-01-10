@@ -102,8 +102,6 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 	modernc.org/sqlite v1.38.2 // indirect
-	sigs.k8s.io/randfill v1.0.0 // indirect
-	sigs.k8s.io/structured-merge-diff/v6 v6.3.0 // indirect
 )
 
 require (
@@ -215,7 +213,7 @@ require (
 	k8s.io/controller-manager v0.31.1 // indirect
 	k8s.io/dynamic-resource-allocation v0.31.1 // indirect
 	k8s.io/kms v0.32.3 // indirect
-	k8s.io/kube-openapi v0.0.0-20250710124328-f3f2b991d03b // indirect
+	k8s.io/kube-openapi v0.0.0-20241105132330-32ad38e42d3f // indirect
 	k8s.io/kubelet v0.31.1 // indirect
 	k8s.io/mount-utils v0.30.0 // indirect
 	k8s.io/pod-security-admission v0.30.0 // indirect
