@@ -95,7 +95,7 @@ build: WHAT ?= ./cmd/...
 build: require-jq require-go require-git verify-go-versions ## Build the project
 	set -x; for W in $(WHAT); do \
   		W=$$(echo "$${W}" | sed 's,^\./,github.com/kcp-dev/generic-controlplane/,') && \
-    	GOOS=$(OS) GOARCH=$(ARCH) CGO_ENABLED=0 go build $(BUILDFLAGS) -ldflags="$(LDFLAGS)" -o bin $${W}; \
+    	GOOS=$(OS) GOARCH=$(ARCH) CGO_ENABLED=1 go build $(BUILDFLAGS) -ldflags="$(LDFLAGS)" -o bin $${W}; \
     done
 .PHONY: build
 
@@ -107,7 +107,7 @@ install: WHAT ?= ./cmd/...
 install: require-jq require-go require-git verify-go-versions ## Install the project
 	set -x; for W in $(WHAT); do \
   		W=$$(echo "$${W}" | sed 's,^\./,github.com/kcp-dev/generic-controlplane/,') && \
-  		GOOS=$(OS) GOARCH=$(ARCH) CGO_ENABLED=0 go install -ldflags="$(LDFLAGS)" $${W}; \
+  		GOOS=$(OS) GOARCH=$(ARCH) CGO_ENABLED=1 go install -ldflags="$(LDFLAGS)" $${W}; \
   	done
 .PHONY: install
 

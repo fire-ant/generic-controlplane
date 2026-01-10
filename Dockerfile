@@ -15,11 +15,11 @@
 # limitations under the License.
 
 # Build the binary
-FROM --platform=${BUILDPLATFORM} docker.io/golang:1.23.7 AS builder
+FROM --platform=${BUILDPLATFORM} docker.io/golang:1.24.1 AS builder
 WORKDIR /workspace
 
-# Install dependencies.
-RUN apt-get update && apt-get install -y jq && mkdir bin
+# Install dependencies (including gcc for SQLite CGO).
+RUN apt-get update && apt-get install -y jq gcc && mkdir bin
 
 # Copy the Go Modules manifests
 COPY go.mod go.mod
