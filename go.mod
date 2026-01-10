@@ -230,7 +230,7 @@ replace k8s.io/api => k8s.io/api v0.31.1
 
 replace k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.31.1
 
-replace k8s.io/apimachinery => k8s.io/apimachinery v0.31.6
+replace k8s.io/apimachinery => k8s.io/apimachinery v0.31.3
 
 replace k8s.io/apiserver => k8s.io/apiserver v0.31.1
 
