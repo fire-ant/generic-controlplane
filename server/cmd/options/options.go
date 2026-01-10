@@ -45,12 +45,25 @@ import (
 type Options struct {
 	GenericControlPlane controlplaneapiserveroptions.Options
 	EmbeddedEtcd        etcdoptions.Options
-	Kine                KineOptions
-	Litestream          LitestreamOptions
+	Storage             StorageOptions // Simplified S3 storage configuration
+	Kine                KineOptions    // Internal: derived from Storage
+	Litestream          LitestreamOptions    // Internal: derived from Storage
 	AdminAuthentication AdminAuthentication
 	Batteries           batteries.Options
 
 	Extra ExtraOptions
+}
+
+// StorageOptions holds simplified S3-based storage configuration.
+// When S3Enabled is true, it automatically configures Kine + Litestream internally.
+type StorageOptions struct {
+	S3Enabled         bool
+	S3Bucket          string
+	S3Path            string
+	S3Region          string
+	S3AccessKeyID     string
+	S3SecretAccessKey string
+	S3Endpoint        string // Custom S3 endpoint (for MinIO, Versity, etc.)
 }
 
 // ExtraOptions holds the extra configuration for the generic controlplane server.
@@ -96,6 +109,11 @@ func NewOptions(rootDir string) *Options {
 	o := &Options{
 		GenericControlPlane: *controlplaneapiserveroptions.NewOptions(),
 		EmbeddedEtcd:        *etcdoptions.NewOptions(rootDir),
+		Storage: StorageOptions{
+			S3Enabled: false,
+			S3Region:  "us-east-1",
+		},
+		// Internal options - will be derived from Storage in Complete()
 		Kine: KineOptions{
 			Enabled:       false,
 			Endpoint:      "sqlite://" + filepath.Join(rootDir, "state.db"),
@@ -157,20 +175,15 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 
 	o.EmbeddedEtcd.AddFlags(fss.FlagSet("Embedded etcd"))
 
-	// Add Kine flags
-	kineFS := fss.FlagSet("Kine storage")
-	kineFS.BoolVar(&o.Kine.Enabled, "kine-enabled", o.Kine.Enabled, "Enable Kine SQLite storage backend instead of embedded etcd")
-	kineFS.StringVar(&o.Kine.Endpoint, "kine-endpoint", o.Kine.Endpoint, "Kine storage endpoint (e.g., sqlite:///path/to/state.db)")
-	kineFS.StringVar(&o.Kine.ListenAddress, "kine-listen-address", o.Kine.ListenAddress, "Kine etcd API listen address")
-
-	// Add Litestream flags
-	litestreamFS := fss.FlagSet("Litestream replication")
-	litestreamFS.BoolVar(&o.Litestream.Enabled, "litestream-enabled", o.Litestream.Enabled, "Enable Litestream replication to S3/GCS/Azure")
-	litestreamFS.StringVar(&o.Litestream.ReplicaURL, "litestream-replica-url", o.Litestream.ReplicaURL, "Litestream replica URL (e.g., s3://bucket/path)")
-	litestreamFS.StringVar(&o.Litestream.AccessKeyID, "litestream-access-key-id", o.Litestream.AccessKeyID, "S3 access key ID (or use AWS_ACCESS_KEY_ID env)")
-	litestreamFS.StringVar(&o.Litestream.SecretAccessKey, "litestream-secret-access-key", o.Litestream.SecretAccessKey, "S3 secret access key (or use AWS_SECRET_ACCESS_KEY env)")
-	litestreamFS.StringVar(&o.Litestream.Region, "litestream-region", o.Litestream.Region, "S3 region (or use AWS_REGION env)")
-	litestreamFS.StringVar(&o.Litestream.Endpoint, "litestream-endpoint", o.Litestream.Endpoint, "Custom S3 endpoint URL (or use AWS_ENDPOINT_URL env)")
+	// Add simplified S3 storage flags
+	storageFS := fss.FlagSet("S3 Storage")
+	storageFS.BoolVar(&o.Storage.S3Enabled, "s3-enabled", o.Storage.S3Enabled, "Enable S3-backed storage (uses Kine + Litestream internally)")
+	storageFS.StringVar(&o.Storage.S3Bucket, "s3-bucket", o.Storage.S3Bucket, "S3 bucket name for state replication")
+	storageFS.StringVar(&o.Storage.S3Path, "s3-path", o.Storage.S3Path, "S3 path prefix (optional)")
+	storageFS.StringVar(&o.Storage.S3Region, "s3-region", o.Storage.S3Region, "S3 region (or use AWS_REGION env)")
+	storageFS.StringVar(&o.Storage.S3AccessKeyID, "s3-access-key-id", o.Storage.S3AccessKeyID, "S3 access key ID (or use AWS_ACCESS_KEY_ID env)")
+	storageFS.StringVar(&o.Storage.S3SecretAccessKey, "s3-secret-access-key", o.Storage.S3SecretAccessKey, "S3 secret access key (or use AWS_SECRET_ACCESS_KEY env)")
+	storageFS.StringVar(&o.Storage.S3Endpoint, "s3-endpoint", o.Storage.S3Endpoint, "Custom S3 endpoint URL for MinIO/Versity (or use AWS_ENDPOINT_URL env)")
 
 	o.AdminAuthentication.AddFlags(fss.FlagSet("GCP Standalone Authentication"))
 	o.Batteries.AddFlags(fss.FlagSet("Options"))
@@ -178,8 +191,30 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 
 // Complete fills in any fields not set that are required to have valid data.
 func (o *Options) Complete() (*CompletedOptions, error) {
+	// Derive Kine and Litestream configuration from simplified S3 options
+	if o.Storage.S3Enabled {
+		klog.Background().Info("S3 storage enabled, configuring Kine + Litestream")
+
+		// Enable Kine
+		o.Kine.Enabled = true
+
+		// Enable and configure Litestream
+		o.Litestream.Enabled = true
+		o.Litestream.ReplicaURL = fmt.Sprintf("s3://%s/%s", o.Storage.S3Bucket, o.Storage.S3Path)
+		o.Litestream.Region = o.Storage.S3Region
+		o.Litestream.Endpoint = o.Storage.S3Endpoint
+		o.Litestream.AccessKeyID = o.Storage.S3AccessKeyID
+		o.Litestream.SecretAccessKey = o.Storage.S3SecretAccessKey
+
+		klog.Background().WithValues(
+			"bucket", o.Storage.S3Bucket,
+			"path", o.Storage.S3Path,
+			"region", o.Storage.S3Region,
+		).Info("Configured S3 storage backend")
+	}
+
 	if servers := o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList; len(servers) == 1 && servers[0] == "embedded" {
-		// Check if Kine is enabled
+		// Check if Kine is enabled (either directly or via S3)
 		if o.Kine.Enabled {
 			klog.Background().Info("enabling Kine storage backend")
 			// Point etcd client to Kine's etcd-compatible endpoint
