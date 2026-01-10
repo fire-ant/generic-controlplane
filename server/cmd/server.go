@@ -23,7 +23,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kcp-dev/embeddedetcd"
 	"github.com/spf13/cobra"
 
 	apiextensionapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
@@ -190,16 +189,9 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	}
 
 	// the etcd server must be up before NewServer because storage decorators access it right away
-	if completed.Options.Kine.Enabled {
-		// Start Kine (and optionally Litestream) instead of embedded etcd
-		if err := startKineAndLitestream(ctx, &completed.Options); err != nil {
-			return fmt.Errorf("failed to start Kine storage: %w", err)
-		}
-	} else if completed.EmbeddedEtcd.Config != nil {
-		klog.Info("Starting embedded etcd server")
-		if err := embeddedetcd.NewServer(completed.EmbeddedEtcd).Run(ctx); err != nil {
-			return err
-		}
+	// Kine is now the only storage option
+	if err := startKineAndLitestream(ctx, &completed.Options); err != nil {
+		return fmt.Errorf("failed to start Kine storage: %w", err)
 	}
 
 	server, err := createServerChain(completed)

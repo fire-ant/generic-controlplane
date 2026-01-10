@@ -29,6 +29,7 @@ import (
 
 	"github.com/benbjohnson/litestream"
 	"github.com/benbjohnson/litestream/s3"
+	"github.com/k3s-io/kine/pkg/endpoint"
 	_ "github.com/mattn/go-sqlite3"
 
 	"github.com/kcp-dev/generic-controlplane/server/cmd/options"
@@ -38,30 +39,23 @@ import (
 // Global handles for graceful shutdown
 var (
 	litestreamStore *litestream.Store
-	kineServer      *KineServer
+	kineConfig      endpoint.ETCDConfig
 )
 
-// KineServer represents a running Kine server instance
-type KineServer struct {
-	endpoint      string
-	listenAddress string
-	cancel        context.CancelFunc
-}
-
-// startKineAndLitestream starts the Kine storage backend and optionally Litestream replication
+// startKineAndLitestream starts the embedded Kine + Litestream storage stack
 func startKineAndLitestream(ctx context.Context, opts *options.CompletedOptions) error {
 	if !opts.Kine.Enabled {
 		return nil
 	}
 
-	klog.Info("Starting Kine storage backend")
+	klog.Info("Starting embedded Kine + Litestream storage backend")
 
 	// Extract SQLite path from endpoint
 	dbPath := extractSQLitePathFromEndpoint(opts.Kine.Endpoint)
 
-	// Start Litestream if enabled (must be before Kine since it may restore the DB)
+	// Phase 1: Litestream restore (if S3 enabled and DB doesn't exist)
 	if opts.Litestream.Enabled {
-		klog.Info("Starting Litestream replication")
+		klog.Info("Litestream enabled - checking for restore")
 		if err := startLitestream(ctx, dbPath, &opts.Litestream); err != nil {
 			return fmt.Errorf("failed to start Litestream: %w", err)
 		}
@@ -77,20 +71,37 @@ func startKineAndLitestream(ctx context.Context, opts *options.CompletedOptions)
 		}
 	}
 
-	// Start Kine server
-	// NOTE: This is a placeholder - actual Kine embedding would go here
-	// For now, we expect Kine to be started externally
-	klog.InfoS("Kine server should be started externally",
-		"endpoint", opts.Kine.Endpoint,
-		"listenAddress", opts.Kine.ListenAddress)
-	klog.InfoS("To start Kine manually, run:",
-		"command", fmt.Sprintf("kine --endpoint=%s --listen-address=%s",
-			opts.Kine.Endpoint, opts.Kine.ListenAddress))
+	// Phase 2: Start embedded Kine server
+	klog.Info("Starting embedded Kine server")
+	if err := startEmbeddedKine(ctx, opts.Kine.Endpoint, opts.Kine.ListenAddress); err != nil {
+		return fmt.Errorf("failed to start embedded Kine: %w", err)
+	}
 
-	// Wait a moment for Kine to be ready
-	time.Sleep(2 * time.Second)
+	klog.Info("Embedded Kine + Litestream storage backend started successfully")
+	return nil
+}
 
-	klog.Info("Kine storage backend configured successfully")
+// startEmbeddedKine starts Kine as an embedded library
+func startEmbeddedKine(ctx context.Context, sqliteEndpoint, listenAddress string) error {
+	// Create endpoint configuration
+	// Kine expects the full connection string
+	cfg := endpoint.Config{
+		Endpoint:       sqliteEndpoint,
+		Listener:       listenAddress,
+		NotifyInterval: 5 * time.Second, // Required to avoid panic in Watch progress reports
+	}
+
+	// Start Kine listener (starts etcd API server in background)
+	klog.InfoS("Starting Kine etcd API server", "endpoint", sqliteEndpoint, "listener", listenAddress)
+	etcdCfg, err := endpoint.Listen(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("failed to start Kine listener: %w", err)
+	}
+
+	// Store for graceful shutdown
+	kineConfig = etcdCfg
+
+	klog.InfoS("Embedded Kine server started", "endpoints", etcdCfg.Endpoints)
 	return nil
 }
 
@@ -160,8 +171,8 @@ func startLitestream(ctx context.Context, dbPath string, opts *options.Litestrea
 
 	// Create compaction levels (required by Litestream)
 	levels := litestream.CompactionLevels{
-		{Level: 0},                                   // No delay for level 0
-		{Level: 1, Interval: 10 * time.Second},       // 10s delay for level 1
+		{Level: 0},                             // No delay for level 0
+		{Level: 1, Interval: 10 * time.Second}, // 10s delay for level 1
 	}
 
 	// Create store with the database
@@ -263,6 +274,7 @@ func extractSQLitePathFromEndpoint(endpoint string) string {
 func shutdownStorage(ctx context.Context) error {
 	klog.Info("Initiating graceful storage shutdown")
 
+	// Shutdown Litestream first (flush to S3)
 	if litestreamStore != nil {
 		klog.Info("Closing Litestream store")
 
@@ -273,11 +285,16 @@ func shutdownStorage(ctx context.Context) error {
 		// 4. Close connections
 		if err := litestreamStore.Close(ctx); err != nil {
 			klog.ErrorS(err, "Error during Litestream shutdown")
-			return err
+			// Continue to shutdown Kine even if Litestream fails
+		} else {
+			klog.Info("Litestream closed successfully")
 		}
-
-		klog.Info("Litestream closed successfully")
 	}
+
+	// Shutdown Kine
+	// Note: Kine's ETCDConfig doesn't have an explicit close method
+	// Context cancellation will trigger shutdown
+	klog.Info("Kine backend shutdown via context cancellation")
 
 	klog.Info("Storage shutdown completed")
 	return nil

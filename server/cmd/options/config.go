@@ -17,8 +17,6 @@ limitations under the License.
 package options
 
 import (
-	"github.com/kcp-dev/embeddedetcd"
-
 	apiextensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/util/webhook"
@@ -36,7 +34,6 @@ import (
 type Config struct {
 	Options CompletedOptions
 
-	EmbeddedEtcd  *embeddedetcd.Config
 	Aggregator    *aggregatorapiserver.Config
 	ControlPlane  *controlplaneapiserver.Config
 	APIExtensions *apiextensionsapiserver.Config
@@ -54,8 +51,6 @@ type ExtraConfig struct {
 
 type completedConfig struct {
 	Options CompletedOptions
-
-	EmbeddedEtcd embeddedetcd.CompletedConfig
 
 	Aggregator    aggregatorapiserver.CompletedConfig
 	ControlPlane  controlplaneapiserver.CompletedConfig
@@ -75,7 +70,6 @@ func (c *Config) Complete() (CompletedConfig, error) {
 	return CompletedConfig{&completedConfig{
 		Options: c.Options,
 
-		EmbeddedEtcd:  c.EmbeddedEtcd.Complete(),
 		ControlPlane:  c.ControlPlane.Complete(),
 		Aggregator:    c.Aggregator.Complete(),
 		APIExtensions: c.APIExtensions.Complete(),
@@ -94,13 +88,7 @@ func NewConfig(opts CompletedOptions) (*Config, error) {
 		},
 	}
 
-	if opts.EmbeddedEtcd.Enabled {
-		var err error
-		c.EmbeddedEtcd, err = embeddedetcd.NewConfig(opts.EmbeddedEtcd, opts.GenericControlPlane.Etcd.EnableWatchCache)
-		if err != nil {
-			return nil, err
-		}
-	}
+	// Kine is always used, no embedded etcd configuration needed
 
 	genericConfig, versionedInformers, storageFactory, err := controlplaneapiserver.BuildGenericConfig(
 		opts.GenericControlPlane,

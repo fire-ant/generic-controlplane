@@ -23,8 +23,6 @@ import (
 	"os"
 	"path/filepath"
 
-	etcdoptions "github.com/kcp-dev/embeddedetcd/options"
-
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/admission"
 	utilfeature "k8s.io/apiserver/pkg/util/feature"
@@ -44,7 +42,6 @@ import (
 // Options holds the configuration for the generic controlplane server.
 type Options struct {
 	GenericControlPlane controlplaneapiserveroptions.Options
-	EmbeddedEtcd        etcdoptions.Options
 	Storage             StorageOptions // Simplified S3 storage configuration
 	Kine                KineOptions    // Internal: derived from Storage
 	Litestream          LitestreamOptions    // Internal: derived from Storage
@@ -90,7 +87,6 @@ type LitestreamOptions struct {
 
 type completedOptions struct {
 	GenericControlPlane controlplaneapiserveroptions.CompletedOptions
-	EmbeddedEtcd        etcdoptions.CompletedOptions
 	Kine                KineOptions
 	Litestream          LitestreamOptions
 	AdminAuthentication AdminAuthentication
@@ -108,14 +104,13 @@ type CompletedOptions struct {
 func NewOptions(rootDir string) *Options {
 	o := &Options{
 		GenericControlPlane: *controlplaneapiserveroptions.NewOptions(),
-		EmbeddedEtcd:        *etcdoptions.NewOptions(rootDir),
 		Storage: StorageOptions{
 			S3Enabled: false,
 			S3Region:  "us-east-1",
 		},
 		// Internal options - will be derived from Storage in Complete()
 		Kine: KineOptions{
-			Enabled:       false,
+			Enabled:       true, // Kine is now the only storage option
 			Endpoint:      "sqlite://" + filepath.Join(rootDir, "state.db"),
 			ListenAddress: "127.0.0.1:2379",
 		},
@@ -154,7 +149,8 @@ func NewOptions(rootDir string) *Options {
 	o.GenericControlPlane.Authentication.ServiceAccounts.OptionalTokenGetter = factory
 
 	o.GenericControlPlane.Authentication.ServiceAccounts.Issuers = []string{"https://gcp.default.svc"}
-	o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList = []string{"embedded"}
+	// Kine is always used, so point to its endpoint
+	o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList = []string{"http://127.0.0.1:2379"}
 	o.GenericControlPlane.Features.EnablePriorityAndFairness = false
 	// turn on the watch cache
 	o.GenericControlPlane.Etcd.EnableWatchCache = true
@@ -169,11 +165,6 @@ func NewOptions(rootDir string) *Options {
 // AddFlags adds flags for a specific APIServer to the specified FlagSet.
 func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 	o.GenericControlPlane.AddFlags(fss)
-
-	etcdServers := fss.FlagSet("etcd").Lookup("etcd-servers")
-	etcdServers.Usage += " By default an embedded etcd server is started."
-
-	o.EmbeddedEtcd.AddFlags(fss.FlagSet("Embedded etcd"))
 
 	// Add simplified S3 storage flags
 	storageFS := fss.FlagSet("S3 Storage")
@@ -213,18 +204,10 @@ func (o *Options) Complete() (*CompletedOptions, error) {
 		).Info("Configured S3 storage backend")
 	}
 
-	if servers := o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList; len(servers) == 1 && servers[0] == "embedded" {
-		// Check if Kine is enabled (either directly or via S3)
-		if o.Kine.Enabled {
-			klog.Background().Info("enabling Kine storage backend")
-			// Point etcd client to Kine's etcd-compatible endpoint
-			o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList = []string{
-				"http://" + o.Kine.ListenAddress,
-			}
-		} else {
-			klog.Background().Info("enabling embedded etcd server")
-			o.EmbeddedEtcd.Enabled = true
-		}
+	// Kine is always enabled, ensure etcd client points to it
+	klog.Background().Info("Kine storage backend is enabled")
+	o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList = []string{
+		"http://" + o.Kine.ListenAddress,
 	}
 
 	completedBatteries := o.Batteries.Complete()
@@ -265,12 +248,6 @@ func (o *Options) Complete() (*CompletedOptions, error) {
 	o.GenericControlPlane.Admission.GenericAdmission.RecommendedPluginOrder = batteries.AllOrderedPlugins
 
 	var err error
-	if !filepath.IsAbs(o.EmbeddedEtcd.Directory) {
-		o.EmbeddedEtcd.Directory, err = filepath.Abs(o.EmbeddedEtcd.Directory)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if !filepath.IsAbs(o.GenericControlPlane.SecureServing.ServerCert.CertDirectory) {
 		o.GenericControlPlane.SecureServing.ServerCert.CertDirectory, err = filepath.Abs(o.GenericControlPlane.SecureServing.ServerCert.CertDirectory)
 		if err != nil {
@@ -295,12 +272,9 @@ func (o *Options) Complete() (*CompletedOptions, error) {
 		return nil, err
 	}
 
-	completedEmbeddedEtcd := o.EmbeddedEtcd.Complete(o.GenericControlPlane.Etcd)
-
 	return &CompletedOptions{
 		completedOptions: &completedOptions{
 			GenericControlPlane: completedGenericServerRunOptions,
-			EmbeddedEtcd:        completedEmbeddedEtcd,
 			Kine:                o.Kine,
 			Litestream:          o.Litestream,
 			AdminAuthentication: o.AdminAuthentication,
@@ -315,7 +289,6 @@ func (o *CompletedOptions) Validate() []error {
 	var errs []error
 
 	errs = append(errs, o.GenericControlPlane.Validate()...)
-	errs = append(errs, o.EmbeddedEtcd.Validate()...)
 	errs = append(errs, o.AdminAuthentication.Validate()...)
 	errs = append(errs, o.Batteries.Validate()...)
 

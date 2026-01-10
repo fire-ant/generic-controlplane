@@ -121,7 +121,12 @@ func (b CompletedOptions) Validate() []error {
 	var errs []error
 	for _, name := range b.Enabled {
 		fmt.Println(name)
-		if _, ok := b.batteries[Battery(name)]; !ok {
+		// Strip +/- prefix to get actual battery name
+		batteryName := name
+		if len(name) > 0 && (name[0] == '+' || name[0] == '-') {
+			batteryName = name[1:]
+		}
+		if _, ok := b.batteries[Battery(batteryName)]; !ok {
 			errs = append(errs, fmt.Errorf("invalid battery %q", name))
 		}
 	}
