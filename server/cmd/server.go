@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/kcp-dev/embeddedetcd"
 	"github.com/spf13/cobra"
@@ -189,7 +190,12 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	}
 
 	// the etcd server must be up before NewServer because storage decorators access it right away
-	if completed.EmbeddedEtcd.Config != nil {
+	if completed.Options.Kine.Enabled {
+		// Start Kine (and optionally Litestream) instead of embedded etcd
+		if err := startKineAndLitestream(ctx, &completed.Options); err != nil {
+			return fmt.Errorf("failed to start Kine storage: %w", err)
+		}
+	} else if completed.EmbeddedEtcd.Config != nil {
 		klog.Info("Starting embedded etcd server")
 		if err := embeddedetcd.NewServer(completed.EmbeddedEtcd).Run(ctx); err != nil {
 			return err
@@ -228,6 +234,16 @@ func Run(ctx context.Context, opts options.CompletedOptions) error {
 	}
 
 	<-ctx.Done()
+
+	// Graceful shutdown of storage
+	if completed.Options.Kine.Enabled {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		if err := shutdownStorage(shutdownCtx); err != nil {
+			klog.ErrorS(err, "Error during storage shutdown")
+		}
+	}
 
 	return nil
 }

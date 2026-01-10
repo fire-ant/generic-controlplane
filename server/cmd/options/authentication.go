@@ -19,6 +19,7 @@ package options
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/google/uuid"
@@ -47,6 +48,10 @@ type AdminAuthentication struct {
 
 	// TODO: move into Secret in-cluster, maybe by using an "in-cluster" string as value
 	ShardAdminTokenHashFilePath string
+
+	// Pre-generated tokens (if supplied, skip generation)
+	AdminToken string
+	UserToken  string
 }
 
 // NewAdminAuthentication returns a new AdminAuthentication for the given root directory
@@ -55,6 +60,8 @@ func NewAdminAuthentication(rootDir string) *AdminAuthentication {
 	return &AdminAuthentication{
 		KubeConfigPath:              filepath.Join(rootDir, "admin.kubeconfig"),
 		ShardAdminTokenHashFilePath: filepath.Join(rootDir, ".admin-token-store"),
+		AdminToken:                  os.Getenv("MILO_ADMIN_TOKEN"),
+		UserToken:                   os.Getenv("MILO_USER_TOKEN"),
 	}
 }
 
@@ -83,14 +90,28 @@ func (s *AdminAuthentication) AddFlags(fs *pflag.FlagSet) {
 		"Path to which the administrative kubeconfig should be written at startup. If this is relative, it is relative to --root-directory.")
 	fs.StringVar(&s.ShardAdminTokenHashFilePath, "authentication-admin-token-path", s.ShardAdminTokenHashFilePath,
 		"Path to which the administrative token hash should be written at startup. If this is relative, it is relative to --root-directory.")
+	fs.StringVar(&s.AdminToken, "admin-token", s.AdminToken,
+		"Pre-generated admin bearer token (overrides runtime generation). Can also be set via MILO_ADMIN_TOKEN env var.")
+	fs.StringVar(&s.UserToken, "user-token", s.UserToken,
+		"Pre-generated user bearer token (overrides runtime generation). Can also be set via MILO_USER_TOKEN env var.")
 }
 
 // ApplyTo returns a new volatile gcp admin token.
 // It also returns a new shard admin token and its hash if the configured shard admin hash file is not present.
 // If the shard admin hash file is present only the shard admin hash is returned and the returned shard admin token is empty.
 func (s *AdminAuthentication) ApplyTo(config *genericapiserver.Config) (volatileGcpAdminToken, volatileUserToken string, err error) {
-	volatileUserToken = uuid.New().String()
-	volatileGcpAdminToken = uuid.New().String()
+	// Use supplied tokens or generate new ones
+	if s.AdminToken != "" {
+		volatileGcpAdminToken = s.AdminToken
+	} else {
+		volatileGcpAdminToken = uuid.New().String()
+	}
+
+	if s.UserToken != "" {
+		volatileUserToken = s.UserToken
+	} else {
+		volatileUserToken = uuid.New().String()
+	}
 
 	gcpAdminUser := &user.DefaultInfo{
 		Name: gcpAdminUserName,

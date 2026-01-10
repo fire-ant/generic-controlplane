@@ -45,6 +45,8 @@ import (
 type Options struct {
 	GenericControlPlane controlplaneapiserveroptions.Options
 	EmbeddedEtcd        etcdoptions.Options
+	Kine                KineOptions
+	Litestream          LitestreamOptions
 	AdminAuthentication AdminAuthentication
 	Batteries           batteries.Options
 
@@ -56,9 +58,28 @@ type ExtraOptions struct {
 	RootDir string
 }
 
+// KineOptions holds the configuration for Kine (etcd API shim over SQLite).
+type KineOptions struct {
+	Enabled       bool
+	Endpoint      string // SQLite file path, e.g., "sqlite:///var/lib/milo/state.db"
+	ListenAddress string // Kine's etcd API endpoint, default "127.0.0.1:2379"
+}
+
+// LitestreamOptions holds the configuration for Litestream replication.
+type LitestreamOptions struct {
+	Enabled         bool
+	ReplicaURL      string // e.g., "s3://bucket/path"
+	AccessKeyID     string
+	SecretAccessKey string
+	Region          string
+	Endpoint        string // Custom S3 endpoint (for MinIO, Versity, etc.)
+}
+
 type completedOptions struct {
 	GenericControlPlane controlplaneapiserveroptions.CompletedOptions
 	EmbeddedEtcd        etcdoptions.CompletedOptions
+	Kine                KineOptions
+	Litestream          LitestreamOptions
 	AdminAuthentication AdminAuthentication
 	Batteries           batteries.CompletedOptions
 
@@ -75,6 +96,14 @@ func NewOptions(rootDir string) *Options {
 	o := &Options{
 		GenericControlPlane: *controlplaneapiserveroptions.NewOptions(),
 		EmbeddedEtcd:        *etcdoptions.NewOptions(rootDir),
+		Kine: KineOptions{
+			Enabled:       false,
+			Endpoint:      "sqlite://" + filepath.Join(rootDir, "state.db"),
+			ListenAddress: "127.0.0.1:2379",
+		},
+		Litestream: LitestreamOptions{
+			Enabled: false,
+		},
 		AdminAuthentication: *NewAdminAuthentication(rootDir),
 		Batteries:           batteries.New(),
 		Extra: ExtraOptions{
@@ -127,6 +156,22 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 	etcdServers.Usage += " By default an embedded etcd server is started."
 
 	o.EmbeddedEtcd.AddFlags(fss.FlagSet("Embedded etcd"))
+
+	// Add Kine flags
+	kineFS := fss.FlagSet("Kine storage")
+	kineFS.BoolVar(&o.Kine.Enabled, "kine-enabled", o.Kine.Enabled, "Enable Kine SQLite storage backend instead of embedded etcd")
+	kineFS.StringVar(&o.Kine.Endpoint, "kine-endpoint", o.Kine.Endpoint, "Kine storage endpoint (e.g., sqlite:///path/to/state.db)")
+	kineFS.StringVar(&o.Kine.ListenAddress, "kine-listen-address", o.Kine.ListenAddress, "Kine etcd API listen address")
+
+	// Add Litestream flags
+	litestreamFS := fss.FlagSet("Litestream replication")
+	litestreamFS.BoolVar(&o.Litestream.Enabled, "litestream-enabled", o.Litestream.Enabled, "Enable Litestream replication to S3/GCS/Azure")
+	litestreamFS.StringVar(&o.Litestream.ReplicaURL, "litestream-replica-url", o.Litestream.ReplicaURL, "Litestream replica URL (e.g., s3://bucket/path)")
+	litestreamFS.StringVar(&o.Litestream.AccessKeyID, "litestream-access-key-id", o.Litestream.AccessKeyID, "S3 access key ID (or use AWS_ACCESS_KEY_ID env)")
+	litestreamFS.StringVar(&o.Litestream.SecretAccessKey, "litestream-secret-access-key", o.Litestream.SecretAccessKey, "S3 secret access key (or use AWS_SECRET_ACCESS_KEY env)")
+	litestreamFS.StringVar(&o.Litestream.Region, "litestream-region", o.Litestream.Region, "S3 region (or use AWS_REGION env)")
+	litestreamFS.StringVar(&o.Litestream.Endpoint, "litestream-endpoint", o.Litestream.Endpoint, "Custom S3 endpoint URL (or use AWS_ENDPOINT_URL env)")
+
 	o.AdminAuthentication.AddFlags(fss.FlagSet("GCP Standalone Authentication"))
 	o.Batteries.AddFlags(fss.FlagSet("Options"))
 }
@@ -134,8 +179,17 @@ func (o *Options) AddFlags(fss *cliflag.NamedFlagSets) {
 // Complete fills in any fields not set that are required to have valid data.
 func (o *Options) Complete() (*CompletedOptions, error) {
 	if servers := o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList; len(servers) == 1 && servers[0] == "embedded" {
-		klog.Background().Info("enabling embedded etcd server")
-		o.EmbeddedEtcd.Enabled = true
+		// Check if Kine is enabled
+		if o.Kine.Enabled {
+			klog.Background().Info("enabling Kine storage backend")
+			// Point etcd client to Kine's etcd-compatible endpoint
+			o.GenericControlPlane.Etcd.StorageConfig.Transport.ServerList = []string{
+				"http://" + o.Kine.ListenAddress,
+			}
+		} else {
+			klog.Background().Info("enabling embedded etcd server")
+			o.EmbeddedEtcd.Enabled = true
+		}
 	}
 
 	completedBatteries := o.Batteries.Complete()
@@ -212,6 +266,8 @@ func (o *Options) Complete() (*CompletedOptions, error) {
 		completedOptions: &completedOptions{
 			GenericControlPlane: completedGenericServerRunOptions,
 			EmbeddedEtcd:        completedEmbeddedEtcd,
+			Kine:                o.Kine,
+			Litestream:          o.Litestream,
 			AdminAuthentication: o.AdminAuthentication,
 			Batteries:           completedBatteries,
 			Extra:               o.Extra,
