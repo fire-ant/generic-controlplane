@@ -151,8 +151,12 @@ func startLitestream(ctx context.Context, dbPath string, opts *options.Litestrea
 
 	if opts.Endpoint != "" {
 		s3Client.Endpoint = opts.Endpoint
+		// Use path-style URLs for custom S3 endpoints (MinIO, Versity, etc.)
+		s3Client.ForcePathStyle = true
 	} else if endpoint := os.Getenv("AWS_ENDPOINT_URL"); endpoint != "" {
 		s3Client.Endpoint = endpoint
+		// Use path-style URLs for custom S3 endpoints
+		s3Client.ForcePathStyle = true
 	}
 
 	// Restore from S3 if local database doesn't exist
